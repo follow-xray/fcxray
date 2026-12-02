@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import '../models/resources.dart';
+import 'subscription_issue.dart';
 
 enum DownloadRoute { proxy, system }
 
@@ -21,7 +22,7 @@ class ResourceFetcher {
         uri.hasFragment ||
         (uri.scheme != 'https' &&
             !(allowLoopbackHttp && local && uri.scheme == 'http'))) {
-      throw const FormatException('请输入有效的 HTTPS 地址（不含用户名、密码或 #片段）');
+      throw const SubscriptionIssue('请输入有效的 HTTPS 地址（不含用户名、密码或 #片段）');
     }
     return uri;
   }
@@ -39,7 +40,7 @@ class ResourceFetcher {
             !['127.0.0.1', '::1', '[::1]'].contains(proxy.host) ||
             !proxy.hasPort ||
             proxy.port < 1)) {
-      throw const FormatException('本地代理地址无效');
+      throw const SubscriptionIssue('本地代理地址无效');
     }
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15)
@@ -58,18 +59,29 @@ class ResourceFetcher {
         if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
           final location = response.headers.value(HttpHeaders.locationHeader);
           if (location == null || redirects == 5) {
-            throw const FormatException('重定向无效或次数过多');
+            throw const SubscriptionIssue('重定向无效或次数过多');
           }
-          uri = validateUrl(uri.resolve(location).toString());
+          try {
+            uri = validateUrl(uri.resolve(location).toString());
+          } on FormatException {
+            throw const SubscriptionIssue('重定向地址无效或未使用 HTTPS');
+          }
           // Do not download a redirect body or leave its connection open.
           (await response.detachSocket()).destroy();
           continue;
         }
         if (response.statusCode != 200) {
-          throw FormatException('下载失败：HTTP ${response.statusCode}');
+          final hint = switch (response.statusCode) {
+            401 => '（需要认证）',
+            403 => '（服务端拒绝访问）',
+            404 => '（订阅地址不存在）',
+            429 => '（请求过于频繁）',
+            _ => '',
+          };
+          throw SubscriptionIssue('HTTP ${response.statusCode}$hint');
         }
         if (response.contentLength > limit) {
-          throw const FormatException('下载内容超过大小限制');
+          throw const SubscriptionIssue('下载内容超过大小限制');
         }
         var count = 0;
         final deadline = DateTime.now().add(const Duration(minutes: 3));
@@ -77,24 +89,28 @@ class ResourceFetcher {
           const Duration(seconds: 30),
         )) {
           count += chunk.length;
-          if (count > limit) throw const FormatException('下载内容超过大小限制');
+          if (count > limit) throw const SubscriptionIssue('下载内容超过大小限制');
           if (DateTime.now().isAfter(deadline)) {
-            throw const FormatException('下载总时长超过三分钟');
+            throw const SubscriptionIssue('下载总时长超过三分钟');
           }
           yield chunk;
         }
-        if (count == 0) throw const FormatException('服务器返回了空文件');
+        if (count == 0) throw const SubscriptionIssue('服务器返回了空文件');
         onHeaders?.call(response.headers);
         return;
       }
     } on TimeoutException {
-      throw const FormatException('下载超时，请稍后重试');
-    } on SocketException {
-      throw const FormatException('无法连接下载服务器');
+      throw const SubscriptionIssue('下载超时，请稍后重试');
+    } on SocketException catch (e) {
+      final reason = e.message.toLowerCase().contains('host lookup')
+          ? 'DNS 域名解析失败'
+          : '无法建立网络连接';
+      final code = e.osError?.errorCode;
+      throw SubscriptionIssue(code == null ? reason : '$reason（系统错误码 $code）');
     } on HandshakeException {
-      throw const FormatException('下载服务器的 TLS 验证失败');
+      throw const SubscriptionIssue('TLS 握手失败，请检查服务器证书、主机名和设备时间');
     } on HttpException {
-      throw const FormatException('下载响应不完整');
+      throw const SubscriptionIssue('下载响应不完整');
     } finally {
       client.close(force: true);
     }
@@ -110,7 +126,9 @@ class ResourceFetcher {
     Uri? proxy,
     void Function(DownloadRoute)? onRoute,
     required Future<T> Function(Stream<List<int>>) consume,
+    bool describeAttempts = false,
   }) async {
+    String? proxyError;
     if (proxy != null) {
       onRoute?.call(DownloadRoute.proxy);
       try {
@@ -123,19 +141,27 @@ class ResourceFetcher {
             onHeaders: onHeaders,
           ),
         );
-      } on Object {
-        /* Retry the complete download over the system network. */
+      } on Object catch (e) {
+        proxyError = e is SubscriptionIssue ? e.message : '请求未完成';
       }
     }
     onRoute?.call(DownloadRoute.system);
-    return consume(
-      download(
-        source,
-        limit: limit,
-        userAgent: userAgent,
-        onHeaders: onHeaders,
-      ),
-    );
+    try {
+      return await consume(
+        download(
+          source,
+          limit: limit,
+          userAgent: userAgent,
+          onHeaders: onHeaders,
+        ),
+      );
+    } on Object catch (e) {
+      if (describeAttempts && proxyError != null) {
+        final direct = e is SubscriptionIssue ? e.message : '请求未完成';
+        throw SubscriptionIssue('当前代理：$proxyError\n系统网络：$direct');
+      }
+      rethrow;
+    }
   }
 
   Future<String> subscription(
@@ -147,14 +173,23 @@ class ResourceFetcher {
   }) => fetch(
     url,
     limit: 1024 * 1024,
+    describeAttempts: true,
     onHeaders: (headers) => onUsage?.call(
       SubscriptionUsage.parse(headers['subscription-userinfo']?.join(';')),
     ),
     userAgent: userAgent,
     proxy: proxy,
     onRoute: onRoute,
-    consume: (bytes) async => utf8.decode(
-      await bytes.fold<List<int>>([], (buffer, chunk) => buffer..addAll(chunk)),
-    ),
+    consume: (bytes) async {
+      final data = await bytes.fold<List<int>>(
+        [],
+        (buffer, chunk) => buffer..addAll(chunk),
+      );
+      try {
+        return utf8.decode(data);
+      } on FormatException {
+        throw const SubscriptionIssue('响应不是有效的 UTF-8 文本');
+      }
+    },
   );
 }

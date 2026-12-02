@@ -140,16 +140,34 @@ class SubscriptionsPanel extends StatelessWidget {
                           ].join(' · '),
                         ),
                       ),
-                    if (s.error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Text(
-                          s.error!,
-                          style: TextStyle(
-                            color: Calm.of(context).error,
-                            fontSize: 12,
+                    if (s.error case final detail?)
+                      Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            '更新失败',
+                            style: TextStyle(color: Calm.of(context).error),
                           ),
-                        ),
+                          TextButton(
+                            onPressed: () => showDialog<void>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                title: const Text('订阅更新失败'),
+                                content: SingleChildScrollView(
+                                  child: SelectableText(detail),
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(ctx),
+                                    child: const Text('关闭'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            child: const Text('查看详情'),
+                          ),
+                        ],
                       ),
                     const SizedBox(height: 12),
                     Wrap(

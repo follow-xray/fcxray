@@ -1,6 +1,9 @@
 import 'dart:convert';
 import '../models/profile.dart';
 import 'protocol_catalog.dart';
+import 'package:yaml/yaml.dart';
+import 'provider_nodes.dart';
+import 'subscription_issue.dart';
 
 /// Imports outbound descriptions only. Routing and listeners remain app-managed.
 class ProfileImporter {
@@ -13,8 +16,59 @@ class ProfileImporter {
     if (utf8.encode(text).length > 1024 * 1024) {
       throw const FormatException('配置不能超过 1 MiB');
     }
+    bool looksStructured(String value) =>
+        value.startsWith('{') ||
+        value.startsWith('[') ||
+        RegExp(
+          r'^(?:proxies|proxy-providers)\s*:',
+          multiLine: true,
+        ).hasMatch(value);
+    if (!looksStructured(text) &&
+        !text.contains('://') &&
+        !text.startsWith('<')) {
+      try {
+        text = _decode(text).trim();
+      } on FormatException {
+        throw const SubscriptionIssue('内容不是有效的节点列表、配置文件或 Base64 文本');
+      }
+    }
+    if (text.startsWith('<')) {
+      throw const SubscriptionIssue('服务器返回了网页，请检查订阅地址、登录状态或服务端访问限制');
+    }
+    if (RegExp(
+      r'^(?:proxies|proxy-providers)\s*:',
+      multiLine: true,
+    ).hasMatch(text)) {
+      try {
+        final doc = loadYaml(text);
+        if (doc is! Map || doc['proxies'] == null) {
+          throw const SubscriptionIssue('Clash 配置缺少 proxies 节点列表');
+        }
+        return providerNodes(doc['proxies'], clash: true);
+      } on YamlException catch (e) {
+        throw SubscriptionIssue(
+          'Clash YAML 语法错误（第 ${(e.span?.start.line ?? 0) + 1} 行）',
+        );
+      }
+    }
     if (text.startsWith('{') || text.startsWith('[')) {
-      final decoded = jsonDecode(text);
+      late final dynamic decoded;
+      try {
+        decoded = jsonDecode(text);
+      } on FormatException catch (e) {
+        throw SubscriptionIssue('JSON 语法错误（字符位置 ${(e.offset ?? 0) + 1}）');
+      }
+      if (decoded is Map && decoded.containsKey('proxies')) {
+        return providerNodes(decoded['proxies'], clash: true);
+      }
+      final outs = decoded is Map ? decoded['outbounds'] : decoded;
+      if (outs is List &&
+          outs.any(
+            (e) =>
+                e is Map && e.containsKey('type') && !e.containsKey('protocol'),
+          )) {
+        return providerNodes(outs, clash: false);
+      }
       var entries = decoded is List
           ? decoded
           : (decoded['outbounds'] is List
@@ -43,12 +97,19 @@ class ProfileImporter {
       }
       final profiles = <Profile>[];
       for (final entry in entries) {
-        if (entry is! Map) throw const FormatException('出站必须是 JSON 对象');
+        if (entry is! Map) {
+          throw SubscriptionIssue(
+            'Xray 第 ${profiles.length + 1} 个出站必须是 JSON 对象',
+          );
+        }
         final out = Map<String, dynamic>.from(entry);
         out['protocol'] = ProtocolCatalog.canonical(
           out['protocol'] as String? ?? '',
         );
-        ProtocolCatalog.validate(out);
+        if (!ProtocolCatalog.protocols.contains(out['protocol'])) {
+          throw SubscriptionIssue('Xray 第 ${profiles.length + 1} 个出站协议不受支持');
+        }
+
         // Cross-outbound chains cannot survive importing a single outbound.
         if (out.containsKey('proxySettings') ||
             out.containsKey('sendThrough') ||
@@ -56,16 +117,21 @@ class ProfileImporter {
                   'dialerProxy',
                 ) ==
                 true) {
-          throw const FormatException('不支持依赖其他出站或固定网卡的配置');
+          throw const SubscriptionIssue('不支持依赖其他出站或固定网卡的配置');
         }
         final p = Profile.create(out['tag'] as String? ?? '导入节点', out);
-        _validate(p);
+        try {
+          _validate(p);
+        } on Object {
+          throw SubscriptionIssue(
+            'Xray 第 ${profiles.length + 1} 个 ${out['protocol']} 出站字段或传输配置无效',
+          );
+        }
         profiles.add(p);
       }
-      if (profiles.isEmpty) throw const FormatException('未找到可用的代理出站');
+      if (profiles.isEmpty) throw const SubscriptionIssue('未找到可用的代理出站');
       return profiles;
     }
-    if (!text.contains('://')) text = _decode(text).trim();
     final lines = const LineSplitter()
         .convert(text)
         .where((s) => s.trim().isNotEmpty);
@@ -75,12 +141,14 @@ class ProfileImporter {
         final p = _link(line.trim());
         _validate(p);
         result.add(p);
+      } on SubscriptionIssue catch (e) {
+        throw SubscriptionIssue('第 ${result.length + 1} 个节点：${e.message}');
       } on Object {
         // Do not put the original URI (which contains credentials) into errors.
-        throw FormatException('第 ${result.length + 1} 个节点格式无效或包含暂不支持的协议参数');
+        throw SubscriptionIssue('第 ${result.length + 1} 个节点链接格式无效或包含暂不支持的协议参数');
       }
     }
-    if (result.isEmpty) throw const FormatException('订阅内容中没有节点');
+    if (result.isEmpty) throw const SubscriptionIssue('订阅内容中没有节点');
     return result;
   }
 
@@ -114,7 +182,7 @@ class ProfileImporter {
       };
       if (int.tryParse('${v['aid'] ?? 0}') != 0 ||
           !['none', ''].contains(v['type'] ?? 'none')) {
-        throw const FormatException('不支持旧版 VMess 或伪装头');
+        throw const SubscriptionIssue('不支持旧版 VMess 或伪装头');
       }
       return Profile.create('${v['ps'] ?? v['add']}', {
         'protocol': 'vmess',
@@ -139,13 +207,13 @@ class ProfileImporter {
           ? 'Shadowsocks'
           : Uri.decodeComponent(body.substring(fragment + 1));
       if (fragment >= 0) body = body.substring(0, fragment);
-      if (body.contains('?')) throw const FormatException('不支持 SIP003 插件');
+      if (body.contains('?')) throw const SubscriptionIssue('不支持 SIP003 插件');
       if (!body.contains('@')) body = _decode(body);
       final uri = Uri.parse('ss://$body');
       var auth = Uri.decodeComponent(uri.userInfo);
       if (!auth.contains(':')) auth = _decode(auth);
       final split = auth.indexOf(':');
-      if (split < 1) throw const FormatException('缺少密码');
+      if (split < 1) throw const SubscriptionIssue('缺少密码');
       return Profile.create(name, {
         'protocol': 'shadowsocks',
         'settings': {
@@ -162,14 +230,14 @@ class ProfileImporter {
     }
     final u = Uri.parse(text);
     if (!['vless', 'trojan'].contains(u.scheme)) {
-      throw const FormatException('不支持的协议');
+      throw const SubscriptionIssue('不支持的协议');
     }
     if (!u.hasPort || u.userInfo.isEmpty) {
-      throw const FormatException('缺少端口或凭据');
+      throw const SubscriptionIssue('缺少端口或凭据');
     }
     final q = u.queryParameters;
     if ((q['headerType'] ?? 'none') != 'none') {
-      throw const FormatException('不支持伪装头');
+      throw const SubscriptionIssue('不支持伪装头');
     }
     final credentials = Uri.decodeComponent(u.userInfo);
     final settings = u.scheme == 'vless'
@@ -219,13 +287,13 @@ class ProfileImporter {
     final security = q['security'] ?? 'none';
     if (!ProtocolCatalog.networks.contains(network) ||
         !['none', 'tls', 'reality'].contains(security)) {
-      throw const FormatException('不支持的传输方式');
+      throw const SubscriptionIssue('不支持的传输方式');
     }
     if (network == 'kcp' && (q['seed'] ?? '').isNotEmpty) {
-      throw const FormatException('此内核版本请使用 FinalMask 配置 mKCP 加密');
+      throw const SubscriptionIssue('此内核版本请使用 FinalMask 配置 mKCP 加密');
     }
     if (q['allowInsecure'] == '1' || q['allowInsecure'] == 'true') {
-      throw const FormatException('不支持关闭证书校验');
+      throw const SubscriptionIssue('不支持关闭证书校验');
     }
     return {
       'network': network,
@@ -276,7 +344,7 @@ class ProfileImporter {
     if (q['insecure'] == '1' ||
         q['allowInsecure'] == '1' ||
         q['allowInsecure'] == 'true') {
-      throw const FormatException('不能关闭证书校验');
+      throw const SubscriptionIssue('不能关闭证书校验');
     }
     final protocol = switch (scheme) {
       'https' => 'http',
@@ -301,7 +369,7 @@ class ProfileImporter {
     final password = split < 0 ? '' : auth.substring(split + 1);
     if (protocol == 'http' || protocol == 'socks') {
       if (uri.path.isNotEmpty && uri.path != '/') {
-        throw const FormatException('订阅网址请在订阅页添加');
+        throw const SubscriptionIssue('订阅网址请在订阅页添加');
       }
       return Profile.create(name, {
         'protocol': protocol,
@@ -325,11 +393,11 @@ class ProfileImporter {
     }
     if (protocol == 'hysteria') {
       if (q.containsKey('mport')) {
-        throw const FormatException('多端口跳跃请通过完整 JSON 配置');
+        throw const SubscriptionIssue('多端口跳跃请通过完整 JSON 配置');
       }
       final obfs = q['obfs'];
       if (obfs != null && obfs != 'salamander' && obfs != 'none') {
-        throw const FormatException('不支持此 obfs');
+        throw const SubscriptionIssue('不支持此 obfs');
       }
       return Profile.create(name, {
         'protocol': 'hysteria',

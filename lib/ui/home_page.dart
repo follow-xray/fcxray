@@ -93,14 +93,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         child: Row(
                           children: [
                             if (!wide) ...[
-                              Image.asset(
-                                'assets/brand/logo.png',
-                                width: 34,
-                                height: 34,
-                                semanticLabel: 'fcxray',
-                                errorBuilder: (_, _, _) =>
-                                    const Icon(Icons.shield_outlined),
-                              ),
+                              _logo(34),
                               const SizedBox(width: 12),
                             ],
                             Expanded(
@@ -197,6 +190,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ),
   );
 
+  Widget _logo(double size) => ClipOval(
+    child: Image.asset(
+      'assets/brand/logo.png',
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      semanticLabel: 'fcxray',
+      errorBuilder: (_, _, _) => const Icon(Icons.shield_outlined),
+    ),
+  );
+
   Widget _sidebar() => Container(
     width: 212,
     decoration: BoxDecoration(
@@ -212,13 +216,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             padding: const EdgeInsets.fromLTRB(24, 30, 16, 28),
             child: Row(
               children: [
-                Image.asset(
-                  'assets/brand/logo.png',
-                  width: 44,
-                  height: 44,
-                  semanticLabel: 'fcxray',
-                  errorBuilder: (_, _, _) => const Icon(Icons.shield_outlined),
-                ),
+                _logo(44),
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text(

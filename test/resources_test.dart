@@ -236,8 +236,10 @@ void main() {
       expect(received, [
         'v2rayN/7.25.6',
         'v2rayN/7.25.6',
-        'FlClash/v0.8.96 clash-verge Platform/windows',
-        'FlClash/v0.8.96 clash-verge Platform/windows',
+        'FlClash/v0.8.96 clash-verge Platform/android',
+        'FlClash/v0.8.96 clash-verge Platform/android',
+        c.agentHeader(SubscriptionAgent.singbox),
+        c.agentHeader(SubscriptionAgent.singbox),
         'My Client/2',
         'My Client/2',
       ]);

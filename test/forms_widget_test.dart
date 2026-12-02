@@ -4,9 +4,46 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fcxray/controllers/app_controller.dart';
 import 'package:fcxray/main.dart';
 import 'package:fcxray/ui/help_fields.dart';
+import 'package:fcxray/models/resources.dart';
+import 'package:fcxray/ui/subscriptions_panel.dart';
 import 'test_support.dart';
 
 void main() {
+  testWidgets('failure details appear in a dismissible subscription dialog', (
+    t,
+  ) async {
+    final c = AppController(
+      backend: FakeBackend(),
+      store: MemoryStore(),
+      platform: 'android',
+    );
+    addTearDown(c.dispose);
+    await c.initialize(poll: false);
+    c.subscriptions = [
+      const Subscription(
+        id: 's',
+        name: 'Example',
+        url: 'https://example.com',
+        error: '下载失败 · 系统网络\nHTTP 403',
+      ),
+    ];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(child: SubscriptionsPanel(controller: c)),
+        ),
+      ),
+    );
+    expect(find.textContaining('HTTP 403'), findsNothing);
+    await t.tap(find.text('查看详情'));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.textContaining('HTTP 403'), findsOneWidget);
+    await t.tap(find.text('关闭'));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
   testWidgets('subscriptions show provider usage and omit missing fields', (
     t,
   ) async {

@@ -16,6 +16,7 @@ import '../services/config_backup.dart';
 import '../services/protocol_catalog.dart';
 import '../services/node_latency.dart';
 import '../services/resource_fetcher.dart';
+import '../services/subscription_issue.dart';
 
 enum VpnStatus { disconnected, connecting, connected, disconnecting, failed }
 
@@ -157,8 +158,11 @@ class AppController extends ChangeNotifier {
 
   SubscriptionAgent subscriptionAgent = SubscriptionAgent.xray;
   String customSubscriptionAgent = '';
-  String get subscriptionHeader =>
-      subscriptionAgent.header(platform, customSubscriptionAgent);
+  String get subscriptionHeader => agentHeader(subscriptionAgent);
+  String agentHeader(SubscriptionAgent agent) => agent.header(
+    PlatformDispatcher.instance.locale.toLanguageTag(),
+    customSubscriptionAgent,
+  );
 
   Future<void> setSubscriptionAgent(
     SubscriptionAgent mode,
@@ -631,19 +635,24 @@ class AppController extends ChangeNotifier {
 
   Future<bool> updateSubscription(String id) => _change(() async {
     final subscription = subscriptions.firstWhere((s) => s.id == id);
+    var stage = '下载';
+    var route = '系统网络';
     try {
       SubscriptionUsage? usage;
-      final parsed = ProfileImporter.parse(
-        await fetcher.subscription(
-          subscription.url,
-          userAgent: subscriptionHeader,
-          onUsage: (value) => usage = value,
-          proxy: connected ? _activeHttpProxy : null,
-          onRoute: _downloadRoute,
-        ),
+      final body = await fetcher.subscription(
+        subscription.url,
+        userAgent: subscriptionHeader,
+        proxy: connected ? _activeHttpProxy : null,
+        onUsage: (value) => usage = value,
+        onRoute: (value) {
+          route = value == DownloadRoute.proxy ? '当前代理' : '系统网络';
+          _downloadRoute(value);
+        },
       );
+      stage = '解析';
+      final parsed = ProfileImporter.parse(body);
       if (parsed.length > 2000) {
-        throw const FormatException('单个订阅最多支持 2000 个节点');
+        throw const SubscriptionIssue('单个订阅最多支持 2000 个节点');
       }
       final old = {
         for (final p in profiles.where((p) => p.subscriptionId == id))
@@ -681,8 +690,13 @@ class AppController extends ChangeNotifier {
           .toList();
       _log('订阅更新成功：${updated.length} 个节点');
       return true;
-    } on Object {
-      const message = '下载或解析失败，保留上次节点；请检查地址、网络及订阅格式。';
+    } on Object catch (e) {
+      final reason = e is SubscriptionIssue
+          ? e.message
+          : stage == '解析'
+          ? '节点协议、字段或数据类型无效。'
+          : '网络请求未完成。';
+      final message = '$stage失败 · $route · ${subscriptionAgent.label}\n$reason';
       subscriptions = subscriptions
           .map(
             (s) => s.id == id

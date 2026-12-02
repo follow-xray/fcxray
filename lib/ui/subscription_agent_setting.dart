@@ -49,13 +49,7 @@ class SubscriptionAgentSetting extends StatelessWidget {
                     },
                   )
                 else
-                  SelectableText(mode.header(controller.platform, custom)),
-                if (mode == SubscriptionAgent.clash) ...[
-                  const SizedBox(height: 8),
-                  const Text(
-                    '部分订阅源会返回 Clash YAML，当前支持分享链接、Base64 和 Xray 出站 JSON。',
-                  ),
-                ],
+                  SelectableText(controller.agentHeader(mode)),
               ],
             ),
           ),

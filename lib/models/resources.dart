@@ -3,14 +3,18 @@ import 'profile.dart';
 enum SubscriptionAgent {
   xray('Xray（v2rayN）'),
   clash('Clash（FlClash）'),
+  singbox('sing-box（SFA）'),
   custom('自定义');
 
   const SubscriptionAgent(this.label);
   final String label;
   static const xrayHeader = 'v2rayN/7.25.6';
-  String header(String platform, String customValue) => switch (this) {
+  // Match the checked-in upstream clients' Android subscription requests.
+  String header(String languageTag, String customValue) => switch (this) {
     xray => xrayHeader,
-    clash => 'FlClash/v0.8.96 clash-verge Platform/$platform',
+    clash => 'FlClash/v0.8.96 clash-verge Platform/android',
+    singbox =>
+      'SFA (sing-box 1.14.0-rc.1; language ${languageTag.replaceAll('-', '_')})',
     custom => customValue,
   };
 
